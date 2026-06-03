@@ -390,7 +390,7 @@ async function scanActiveTab(_message: ScanActiveTabMessage): Promise<void> {
     });
   }
 
-  await chrome.tabs
+  const contentCandidates = await chrome.tabs
     .sendMessage(tab.id, { target: "content", type: "content:scan" })
     .then((response: { candidates?: VideoCandidate[] } | undefined) => {
       if (response?.candidates) {
@@ -399,9 +399,33 @@ async function scanActiveTab(_message: ScanActiveTabMessage): Promise<void> {
           type: "candidate:addMany",
           candidates: response.candidates
         });
+        return response.candidates.length;
       }
+      return 0;
     })
-    .catch(() => undefined);
+    .catch(() => 0);
+
+  if (contentCandidates === 0) {
+    await scanTabDom(tab.id);
+  }
+}
+
+async function scanTabDom(tabId: number): Promise<void> {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: scanPageForVideoCandidatesInPage
+  });
+
+  const candidatesFromTab = results.flatMap((result) => result.result || []);
+  if (candidatesFromTab.length === 0) {
+    return;
+  }
+
+  addCandidates({
+    target: "background",
+    type: "candidate:addMany",
+    candidates: candidatesFromTab.map((candidate) => ({ ...candidate, tabId }))
+  });
 }
 
 function addCandidates(message: AddCandidatesMessage, senderTabId?: number): void {
@@ -755,4 +779,88 @@ function getCandidateId(url: string, type: VideoCandidateType): string {
 
 function inferDirectExtension(url: string): string {
   return new URL(url).pathname.match(/\.(mp4|webm|mov|mkv)$/i)?.[1].toLowerCase() || "mp4";
+}
+
+function scanPageForVideoCandidatesInPage(): Array<{
+  url: string;
+  type: VideoCandidateType;
+  source: "page";
+  isCurrentPage?: boolean;
+  title?: string;
+  pageUrl: string;
+}> {
+  const directVideoPattern = /\.(mp4|webm|mov|mkv)(?:[?#].*)?$/i;
+  const hlsPattern = /\.m3u8(?:[?#].*)?$/i;
+  const candidates = new Map<
+    string,
+    {
+      url: string;
+      type: VideoCandidateType;
+      source: "page";
+      isCurrentPage?: boolean;
+      title?: string;
+      pageUrl: string;
+    }
+  >();
+  const pageUrl = window.location.href;
+  const pageTitle = document.title;
+
+  addUrl(pageUrl, "Current page", true);
+
+  for (const media of Array.from(document.querySelectorAll<HTMLVideoElement | HTMLAudioElement>("video, audio"))) {
+    addUrl(media.currentSrc || media.src, media.title || media.getAttribute("aria-label") || pageTitle, false);
+  }
+
+  for (const source of Array.from(document.querySelectorAll<HTMLSourceElement>("source"))) {
+    addUrl(source.src, source.title || source.type || pageTitle, false);
+  }
+
+  for (const link of Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+    addUrl(link.href, link.textContent?.trim() || link.title || pageTitle, false);
+  }
+
+  for (const entry of performance.getEntriesByType("resource")) {
+    addUrl(entry.name, pageTitle, false);
+  }
+
+  return [...candidates.values()];
+
+  function addUrl(rawUrl: string | undefined, title: string | undefined, isCurrentPage: boolean): void {
+    if (!rawUrl) {
+      return;
+    }
+
+    let url: string;
+    try {
+      url = new URL(rawUrl, pageUrl).toString();
+    } catch {
+      return;
+    }
+
+    const type = getType(url);
+    if (!type || candidates.has(url)) {
+      return;
+    }
+
+    candidates.set(url, {
+      url,
+      type,
+      source: "page",
+      isCurrentPage,
+      title,
+      pageUrl
+    });
+  }
+
+  function getType(url: string): VideoCandidateType | undefined {
+    if (hlsPattern.test(url)) {
+      return "hls";
+    }
+
+    if (directVideoPattern.test(url)) {
+      return "direct";
+    }
+
+    return undefined;
+  }
 }

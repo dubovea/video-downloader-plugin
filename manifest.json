@@ -12,7 +12,7 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["downloads", "offscreen", "storage", "tabs", "webRequest"],
+  "permissions": ["downloads", "offscreen", "storage", "tabs", "webRequest", "scripting"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [
     {
