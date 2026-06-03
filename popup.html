@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CDN Video Downloader</title>
+    <script type="module" src="/src/popup.ts"></script>
+  </head>
+  <body>
+    <main class="min-h-[640px] w-[560px] bg-slate-100 text-slate-900">
+      <section class="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3">
+        <div>
+          <h1 class="text-base font-bold leading-tight tracking-normal">CDN Video Downloader</h1>
+          <p id="summaryText" class="mt-0.5 text-xs text-slate-500">Сканирую текущую вкладку</p>
+        </div>
+        <button
+          id="scanButton"
+          class="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50"
+          type="button"
+          title="Обновить найденные видео"
+        >
+          <i data-lucide="search" class="h-4 w-4"></i>
+        </button>
+      </section>
+
+      <section class="space-y-3 p-4">
+        <form id="downloadForm" class="rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
+          <label class="mb-2 block text-xs font-semibold text-slate-600" for="videoUrl">
+            Ссылки на видео, по одной на строку
+          </label>
+          <textarea
+            id="videoUrl"
+            class="min-h-20 w-full resize-y rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-5 text-slate-900 outline-none focus:border-sky-500 focus:bg-white focus:ring-2 focus:ring-sky-100"
+            spellcheck="false"
+            placeholder="https://example.com/video/master.m3u8&#10;https://example.com/video.mp4"
+          ></textarea>
+          <div class="mt-3 flex items-center justify-between gap-2">
+            <span id="formError" class="min-w-0 text-xs text-red-600"></span>
+            <button
+              id="downloadButton"
+              class="inline-flex h-9 items-center gap-2 rounded-md bg-sky-600 px-3 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+              type="submit"
+            >
+              <i data-lucide="download" class="h-4 w-4"></i>
+              Скачать
+            </button>
+          </div>
+        </form>
+
+        <section class="space-y-2">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-normal text-slate-500">Найдено на странице</h2>
+            <button
+              id="downloadAllButton"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              type="button"
+              disabled
+            >
+              <i data-lucide="download-cloud" class="h-3.5 w-3.5"></i>
+              Скачать все
+            </button>
+          </div>
+          <div id="candidatesList" class="space-y-2"></div>
+          <p id="emptyCandidates" class="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-center text-xs text-slate-500">
+            Видео пока не обнаружены. Откройте страницу с видео или вставьте ссылки вручную.
+          </p>
+        </section>
+
+        <section class="space-y-2">
+          <h2 class="text-xs font-bold uppercase tracking-normal text-slate-500">Загрузки</h2>
+          <div id="jobsList" class="space-y-2"></div>
+          <p id="emptyJobs" class="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-center text-xs text-slate-500">
+            Активных загрузок нет.
+          </p>
+        </section>
+
+        <section class="space-y-2">
+          <h2 class="text-xs font-bold uppercase tracking-normal text-slate-500">История</h2>
+          <div id="historyList" class="space-y-2"></div>
+          <p id="emptyHistory" class="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-center text-xs text-slate-500">
+            История появится после первой успешной загрузки.
+          </p>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>

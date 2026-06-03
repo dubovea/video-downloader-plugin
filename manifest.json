@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "CDN Video Downloader",
+  "description": "Downloads direct video files and allowed HLS media streams from user-provided URLs.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "109",
+  "action": {
+    "default_title": "CDN Video Downloader",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["downloads", "offscreen", "storage", "tabs", "webRequest"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
