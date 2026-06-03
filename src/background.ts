@@ -11,6 +11,7 @@ import type {
   OffscreenStartMessage,
   PauseDownloadMessage,
   PopupState,
+  ResumeAllDownloadsMessage,
   ResumeDownloadMessage,
   RuntimeMessage,
   ScanActiveTabMessage,
@@ -25,6 +26,8 @@ const candidates = new Map<string, VideoCandidate>();
 const completedHistoryJobIds = new Set<string>();
 let history: DownloadHistoryEntry[] = [];
 let historyLoaded = false;
+let activeTabId: number | undefined;
+let highlightedJobId: string | undefined;
 
 type DownloadDeltaWithBytes = chrome.downloads.DownloadDelta & {
   bytesReceived?: chrome.downloads.DoubleDelta;
@@ -32,7 +35,7 @@ type DownloadDeltaWithBytes = chrome.downloads.DownloadDelta & {
 
 void loadHistory();
 
-chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
   if (message.type === "download:start") {
     startDownloads(message)
       .then((startedJobs) => sendResponse({ ok: true, jobs: startedJobs, state: getPopupState() }))
@@ -75,8 +78,15 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
     return true;
   }
 
+  if (message.type === "download:resumeAll") {
+    resumeAllDownloads(message)
+      .then(() => sendResponse({ ok: true, state: getPopupState() }))
+      .catch((error: Error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if ("target" in message && message.target === "background" && message.type === "candidate:addMany") {
-    addCandidates(message);
+    addCandidates(message, sender.tab?.id);
     sendResponse({ ok: true, state: getPopupState() });
     return false;
   }
@@ -134,6 +144,14 @@ chrome.downloads.onChanged.addListener((delta) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading" || changeInfo.url) {
+    clearCandidatesForTab(tabId);
+  }
+
+  if (tab.active) {
+    activeTabId = tabId;
+  }
+
   const url = changeInfo.url || tab.url;
   if (!url) {
     return;
@@ -141,10 +159,20 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
   addCandidateFromUrl(url, {
     source: "page",
-    title: tab.title,
+    title: "Current page",
     pageUrl: url,
-    tabId
+    tabId,
+    isCurrentPage: true
   });
+});
+
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  activeTabId = activeInfo.tabId;
+  updateBadge();
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearCandidatesForTab(tabId);
 });
 
 chrome.webRequest.onBeforeRequest.addListener(
@@ -170,9 +198,10 @@ async function startDownloads(message: StartDownloadMessage): Promise<DownloadJo
 
   const startedJobs: DownloadJob[] = [];
   for (const url of urls) {
-    const candidate = candidates.get(url);
+    const candidate = findCandidateByUrl(url);
     const job = createJob(url, candidate);
     jobs.set(job.id, job);
+    removeCandidateByUrl(url);
     startedJobs.push(job);
     void launchJob(job).catch((error: Error) => {
       updateJob(job.id, {
@@ -183,6 +212,7 @@ async function startDownloads(message: StartDownloadMessage): Promise<DownloadJo
     });
   }
 
+  highlightJob(startedJobs.at(-1)?.id);
   return startedJobs;
 }
 
@@ -264,12 +294,11 @@ async function cancelDownload(message: CancelDownloadMessage): Promise<DownloadJ
   };
   await chrome.runtime.sendMessage(offscreenMessage).catch(() => undefined);
 
-  updateJob(job.id, {
-    stage: "cancelled",
-    message: "Загрузка отменена",
-    progress: job.progress
-  });
-  return jobs.get(job.id);
+  jobs.delete(job.id);
+  if (highlightedJobId === job.id) {
+    highlightedJobId = undefined;
+  }
+  return job;
 }
 
 async function pauseDownload(message: PauseDownloadMessage): Promise<DownloadJob | undefined> {
@@ -300,17 +329,26 @@ async function pauseDownload(message: PauseDownloadMessage): Promise<DownloadJob
 
 async function resumeDownload(message: ResumeDownloadMessage): Promise<DownloadJob | undefined> {
   const job = jobs.get(message.jobId);
-  if (!job || job.stage !== "paused") {
+  if (!job || (job.stage !== "paused" && job.stage !== "failed")) {
     return job;
   }
 
   updateJob(job.id, {
     stage: "downloading",
-    message: "Продолжаю загрузку"
+    message: "Продолжаю загрузку",
+    error: undefined
   });
 
   if (job.downloadId !== undefined) {
-    await chrome.downloads.resume(job.downloadId).catch(() => undefined);
+    try {
+      await chrome.downloads.resume(job.downloadId);
+    } catch (error) {
+      updateJob(job.id, {
+        stage: "failed",
+        message: "Не удалось продолжить загрузку Chrome",
+        error: error instanceof Error ? error.message : "Попробуйте начать загрузку заново."
+      });
+    }
     return jobs.get(job.id);
   }
 
@@ -328,18 +366,27 @@ async function resumeDownload(message: ResumeDownloadMessage): Promise<DownloadJ
   return jobs.get(job.id);
 }
 
+async function resumeAllDownloads(_message: ResumeAllDownloadsMessage): Promise<void> {
+  const resumableJobs = [...jobs.values()].filter((job) => job.stage === "paused" || job.stage === "failed");
+  await Promise.allSettled(resumableJobs.map((job) => resumeDownload({ type: "download:resume", jobId: job.id })));
+}
+
 async function scanActiveTab(_message: ScanActiveTabMessage): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) {
     return;
   }
 
+  activeTabId = tab.id;
+  clearCandidatesForTab(tab.id);
+
   if (tab.url) {
     addCandidateFromUrl(tab.url, {
       source: "page",
-      title: tab.title,
+      title: "Current page",
       pageUrl: tab.url,
-      tabId: tab.id
+      tabId: tab.id,
+      isCurrentPage: true
     });
   }
 
@@ -357,9 +404,12 @@ async function scanActiveTab(_message: ScanActiveTabMessage): Promise<void> {
     .catch(() => undefined);
 }
 
-function addCandidates(message: AddCandidatesMessage): void {
+function addCandidates(message: AddCandidatesMessage, senderTabId?: number): void {
   for (const candidate of message.candidates) {
-    addCandidateFromUrl(candidate.url, candidate);
+    addCandidateFromUrl(candidate.url, {
+      ...candidate,
+      tabId: candidate.tabId ?? senderTabId
+    });
   }
   updateBadge();
 }
@@ -378,18 +428,112 @@ function addCandidateFromUrl(
     return;
   }
 
-  const current = candidates.get(url);
-  candidates.set(url, {
-    id: current?.id || url,
+  const id = getCandidateId(url, type);
+  if (hasJobForCandidateId(id)) {
+    return;
+  }
+
+  const current = candidates.get(id);
+  const incoming: VideoCandidate = {
+    id,
     url,
     type,
     source: metadata.source || current?.source || "network",
     detectedAt: current?.detectedAt || Date.now(),
-    title: metadata.title || current?.title,
+    isCurrentPage: metadata.isCurrentPage || url === metadata.pageUrl,
+    title: metadata.title || (metadata.isCurrentPage ? "Current page" : current?.title),
     pageUrl: metadata.pageUrl || current?.pageUrl,
     tabId: metadata.tabId ?? current?.tabId
-  });
+  };
+
+  candidates.set(id, mergeCandidate(current, incoming));
   updateBadge();
+}
+
+function mergeCandidate(current: VideoCandidate | undefined, incoming: VideoCandidate): VideoCandidate {
+  if (!current) {
+    return incoming;
+  }
+
+  const preferred = candidateRank(incoming) > candidateRank(current) ? incoming : current;
+  const fallback = preferred === incoming ? current : incoming;
+
+  return {
+    ...preferred,
+    detectedAt: Math.min(current.detectedAt, incoming.detectedAt),
+    isCurrentPage: current.isCurrentPage || incoming.isCurrentPage,
+    pageUrl: preferred.pageUrl || fallback.pageUrl,
+    tabId: preferred.tabId ?? fallback.tabId,
+    title: preferred.isCurrentPage ? "Current page" : preferred.title || fallback.title
+  };
+}
+
+function candidateRank(candidate: VideoCandidate): number {
+  if (candidate.isCurrentPage) {
+    return 100;
+  }
+
+  if (candidate.type === "hls" && /\/master\.m3u8(?:[?#].*)?$/i.test(candidate.url)) {
+    return 80;
+  }
+
+  if (candidate.source === "page") {
+    return 50;
+  }
+
+  return 10;
+}
+
+function clearCandidatesForTab(tabId: number): void {
+  for (const [id, candidate] of candidates) {
+    if (candidate.tabId === tabId) {
+      candidates.delete(id);
+    }
+  }
+  updateBadge();
+}
+
+function getVisibleCandidates(): VideoCandidate[] {
+  const values = [...candidates.values()];
+  if (activeTabId === undefined) {
+    return values;
+  }
+
+  return values.filter((candidate) => candidate.tabId === activeTabId || candidate.source === "manual");
+}
+
+function findCandidateByUrl(url: string): VideoCandidate | undefined {
+  const type = getCandidateType(url);
+  if (type) {
+    const id = getCandidateId(url, type);
+    const candidate = candidates.get(id);
+    if (candidate) {
+      return candidate;
+    }
+  }
+
+  return [...candidates.values()].find((candidate) => candidate.url === url);
+}
+
+function removeCandidateByUrl(url: string): void {
+  const type = getCandidateType(url);
+  if (type) {
+    candidates.delete(getCandidateId(url, type));
+  }
+
+  for (const [id, candidate] of candidates) {
+    if (candidate.url === url) {
+      candidates.delete(id);
+    }
+  }
+  updateBadge();
+}
+
+function hasJobForCandidateId(candidateId: string): boolean {
+  return [...jobs.values()].some((job) => {
+    const type = getCandidateType(job.url);
+    return type ? getCandidateId(job.url, type) === candidateId : job.url === candidateId;
+  });
 }
 
 function collectStartUrls(message: StartDownloadMessage): string[] {
@@ -403,7 +547,7 @@ function collectStartUrls(message: StartDownloadMessage): string[] {
   }
 
   for (const candidateId of message.candidateIds || []) {
-    const candidate = [...candidates.values()].find((item) => item.id === candidateId || item.url === candidateId);
+    const candidate = candidates.get(candidateId) || [...candidates.values()].find((item) => item.url === candidateId);
     if (candidate) {
       values.push(candidate.url);
     }
@@ -463,16 +607,52 @@ function createJob(url: string, candidate?: VideoCandidate): DownloadJob {
     createdAt: now,
     updatedAt: now,
     sourceTitle: candidate?.title,
-    pageUrl: candidate?.pageUrl
+    pageUrl: candidate?.pageUrl,
+    isHighlighted: false
   };
 }
 
 function getPopupState(): PopupState {
   return {
-    jobs: [...jobs.values()].sort((left, right) => right.createdAt - left.createdAt),
-    candidates: [...candidates.values()].sort((left, right) => right.detectedAt - left.detectedAt),
+    jobs: getIndexedJobs().sort((left, right) => right.createdAt - left.createdAt),
+    candidates: getVisibleCandidates().sort((left, right) => {
+      if (left.isCurrentPage !== right.isCurrentPage) {
+        return left.isCurrentPage ? -1 : 1;
+      }
+
+      return right.detectedAt - left.detectedAt;
+    }),
     history
   };
+}
+
+function getIndexedJobs(): DownloadJob[] {
+  const currentPageCounts = new Map<string, number>();
+  const sorted = [...jobs.values()].sort((left, right) => left.createdAt - right.createdAt);
+
+  return sorted.map((job) => {
+    const isCurrentPage = job.sourceTitle === "Current page";
+    if (!isCurrentPage) {
+      return { ...job, isHighlighted: job.id === highlightedJobId };
+    }
+
+    const key = job.sourceTitle || "Current page";
+    const nextCount = (currentPageCounts.get(key) || 0) + 1;
+    currentPageCounts.set(key, nextCount);
+
+    return {
+      ...job,
+      sourceTitle: nextCount === 1 ? key : `${key} ${nextCount}`,
+      isHighlighted: job.id === highlightedJobId
+    };
+  });
+}
+
+function highlightJob(jobId: string | undefined): void {
+  highlightedJobId = jobId;
+  for (const [id, job] of jobs) {
+    jobs.set(id, { ...job, isHighlighted: id === jobId, updatedAt: Date.now() });
+  }
 }
 
 async function loadHistory(): Promise<void> {
@@ -511,7 +691,7 @@ async function recordHistory(job: DownloadJob): Promise<void> {
 }
 
 function updateBadge(): void {
-  const count = candidates.size;
+  const count = getVisibleCandidates().length;
   chrome.action.setBadgeText({ text: count > 0 ? String(Math.min(count, 99)) : "" }).catch(() => undefined);
   chrome.action.setBadgeBackgroundColor({ color: "#0ea5e9" }).catch(() => undefined);
 }
@@ -561,6 +741,16 @@ function getCandidateType(url: string): VideoCandidateType | undefined {
   }
 
   return undefined;
+}
+
+function getCandidateId(url: string, type: VideoCandidateType): string {
+  if (type !== "hls") {
+    return url;
+  }
+
+  const parsed = new URL(url);
+  const directory = parsed.pathname.replace(/\/[^/]*$/, "/");
+  return `hls:${parsed.origin}${directory}`;
 }
 
 function inferDirectExtension(url: string): string {

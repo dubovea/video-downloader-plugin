@@ -168,6 +168,7 @@ async function pumpSession(session: HlsSession): Promise<void> {
       return;
     }
 
+    session.controller?.abort();
     throw error;
   } finally {
     if (session.currentRunStartedAt !== undefined) {
@@ -198,7 +199,7 @@ async function downloadWorker(session: HlsSession, signal: AbortSignal | undefin
       session.bytesDownloaded += buffer.byteLength;
       patchProgress(session);
     } catch (error) {
-      if (signal.aborted) {
+      if (session.buffers[index] === undefined && !session.pendingIndexes.includes(index)) {
         session.pendingIndexes.unshift(index);
       }
       throw error;

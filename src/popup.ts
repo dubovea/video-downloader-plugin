@@ -1,4 +1,4 @@
-import { Clock, Download, DownloadCloud, Pause, Play, Search, X, createIcons } from "lucide";
+import { Clock, Download, DownloadCloud, Pause, Play, RotateCw, Search, X, createIcons } from "lucide";
 import "./popup.css";
 import type { DownloadHistoryEntry, DownloadJob, PopupState, RuntimeMessage, VideoCandidate } from "./types";
 
@@ -15,6 +15,7 @@ const urlInput = document.querySelector<HTMLTextAreaElement>("#videoUrl");
 const downloadButton = document.querySelector<HTMLButtonElement>("#downloadButton");
 const scanButton = document.querySelector<HTMLButtonElement>("#scanButton");
 const downloadAllButton = document.querySelector<HTMLButtonElement>("#downloadAllButton");
+const resumeAllButton = document.querySelector<HTMLButtonElement>("#resumeAllButton");
 const formError = document.querySelector<HTMLElement>("#formError");
 const summaryText = document.querySelector<HTMLElement>("#summaryText");
 const candidatesList = document.querySelector<HTMLElement>("#candidatesList");
@@ -26,7 +27,7 @@ const emptyHistory = document.querySelector<HTMLElement>("#emptyHistory");
 
 let state: PopupState = { jobs: [], candidates: [], history: [] };
 let pollTimer: number | undefined;
-const iconSet = { Clock, Download, DownloadCloud, Pause, Play, Search, X };
+const iconSet = { Clock, Download, DownloadCloud, Pause, Play, RotateCw, Search, X };
 
 form?.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -39,6 +40,10 @@ scanButton?.addEventListener("click", () => {
 
 downloadAllButton?.addEventListener("click", () => {
   void startCandidateDownloads(state.candidates.map((candidate) => candidate.id));
+});
+
+resumeAllButton?.addEventListener("click", () => {
+  void resumeAllDownloads();
 });
 
 document.addEventListener("click", (event) => {
@@ -66,6 +71,7 @@ document.addEventListener("click", (event) => {
   }
 
   if (action === "cancel-job") {
+    removeJobLocally(id);
     void sendJobCommand("download:cancel", id);
   }
 });
@@ -101,12 +107,29 @@ async function startCandidateDownloads(candidateIds: string[]): Promise<void> {
     return;
   }
 
+  removeCandidatesLocally(candidateIds);
   const response = await sendRuntimeMessage({ type: "download:start", candidateIds });
   handleStateResponse(response);
 }
 
 async function sendJobCommand(type: "download:pause" | "download:resume" | "download:cancel", jobId: string): Promise<void> {
   const response = await sendRuntimeMessage({ type, jobId });
+  handleStateResponse(response);
+}
+
+async function resumeAllDownloads(): Promise<void> {
+  setBusy(resumeAllButton, true);
+  state = {
+    ...state,
+    jobs: state.jobs.map((job) =>
+      job.stage === "paused" || job.stage === "failed"
+        ? { ...job, stage: "downloading", message: "Продолжаю загрузку", error: undefined }
+        : job
+    )
+  };
+  render();
+  const response = await sendRuntimeMessage({ type: "download:resumeAll" });
+  setBusy(resumeAllButton, false);
   handleStateResponse(response);
 }
 
@@ -163,6 +186,10 @@ function renderSummary(): void {
   if (downloadAllButton) {
     downloadAllButton.disabled = candidateCount === 0;
   }
+
+  if (resumeAllButton) {
+    resumeAllButton.disabled = !state.jobs.some((job) => job.stage === "paused" || job.stage === "failed");
+  }
 }
 
 function renderCandidates(): void {
@@ -193,8 +220,13 @@ function renderHistory(): void {
 }
 
 function renderCandidateCard(candidate: VideoCandidate): HTMLElement {
-  const card = createElement("article", "rounded-lg border border-slate-200 bg-white p-3 shadow-sm");
-  const title = candidate.title?.trim() || getDisplayName(candidate.url);
+  const card = createElement(
+    "article",
+    candidate.isCurrentPage
+      ? "rounded-lg border-2 border-amber-400 bg-amber-50/70 p-3 shadow-sm shadow-amber-100"
+      : "rounded-lg border border-slate-200 bg-white p-3 shadow-sm"
+  );
+  const title = candidate.isCurrentPage ? "Current page" : candidate.title?.trim() || getDisplayName(candidate.url);
   card.innerHTML = `
     <div class="flex items-start gap-3">
       <div class="flex h-14 w-24 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white">
@@ -207,6 +239,11 @@ function renderCandidateCard(candidate: VideoCandidate): HTMLElement {
               <span class="${candidate.type === "hls" ? "border-sky-200 bg-sky-50 text-sky-700" : "border-emerald-200 bg-emerald-50 text-emerald-700"} rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase">
                 ${candidate.type}
               </span>
+              ${
+                candidate.isCurrentPage
+                  ? `<span class="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-700">Текущая страница</span>`
+                  : ""
+              }
               <h3 class="truncate text-sm font-semibold text-slate-800" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
             </div>
             <p class="mt-1 truncate text-xs text-slate-500" title="${escapeHtml(candidate.url)}">${escapeHtml(candidate.url)}</p>
@@ -229,7 +266,12 @@ function renderCandidateCard(candidate: VideoCandidate): HTMLElement {
 
 function renderJobCard(job: DownloadJob): HTMLElement {
   const progress = clampProgress(job.progress);
-  const card = createElement("article", "rounded-lg border border-slate-200 bg-white p-3 shadow-sm");
+  const card = createElement(
+    "article",
+    job.isHighlighted
+      ? "rounded-lg border-2 border-amber-400 bg-amber-50/70 p-3 shadow-sm shadow-amber-100"
+      : "rounded-lg border border-slate-200 bg-white p-3 shadow-sm"
+  );
   const title = job.sourceTitle?.trim() || job.outputFileName || getDisplayName(job.url);
   card.innerHTML = `
     <div class="flex items-start gap-3">
@@ -279,11 +321,11 @@ function renderHistoryCard(entry: DownloadHistoryEntry): HTMLElement {
 }
 
 function renderJobButtons(job: DownloadJob): string {
-  if (job.stage === "completed" || job.stage === "cancelled" || job.stage === "failed") {
+  if (job.stage === "completed" || job.stage === "cancelled") {
     return "";
   }
 
-  if (job.stage === "paused") {
+  if (job.stage === "paused" || job.stage === "failed") {
     return `
       <button data-action="resume-job" data-id="${escapeHtml(job.id)}" class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-emerald-600 hover:bg-emerald-50" type="button" title="Продолжить">
         <i data-lucide="play" class="h-4 w-4"></i>
@@ -325,6 +367,23 @@ function setFormError(message: string): void {
   if (formError) {
     formError.textContent = message;
   }
+}
+
+function removeCandidatesLocally(candidateIds: string[]): void {
+  const ids = new Set(candidateIds);
+  state = {
+    ...state,
+    candidates: state.candidates.filter((candidate) => !ids.has(candidate.id))
+  };
+  render();
+}
+
+function removeJobLocally(jobId: string): void {
+  state = {
+    ...state,
+    jobs: state.jobs.filter((job) => job.id !== jobId)
+  };
+  render();
 }
 
 function isRunning(job: DownloadJob): boolean {

@@ -29,6 +29,7 @@ export type DownloadJob = {
   outputFileName?: string;
   sourceTitle?: string;
   pageUrl?: string;
+  isHighlighted?: boolean;
   error?: string;
   downloadId?: number;
 };
@@ -41,6 +42,7 @@ export type VideoCandidate = {
   type: VideoCandidateType;
   source: "page" | "network" | "manual";
   detectedAt: number;
+  isCurrentPage?: boolean;
   title?: string;
   pageUrl?: string;
   tabId?: number;
@@ -88,6 +90,10 @@ export type ResumeDownloadMessage = {
   jobId: string;
 };
 
+export type ResumeAllDownloadsMessage = {
+  type: "download:resumeAll";
+};
+
 export type ScanActiveTabMessage = {
   type: "candidate:scanActiveTab";
 };
@@ -95,7 +101,7 @@ export type ScanActiveTabMessage = {
 export type AddCandidatesMessage = {
   target: "background";
   type: "candidate:addMany";
-  candidates: Array<Pick<VideoCandidate, "url" | "type" | "source" | "title" | "pageUrl" | "tabId">>;
+  candidates: Array<Pick<VideoCandidate, "url" | "type" | "source" | "title" | "pageUrl" | "tabId" | "isCurrentPage">>;
 };
 
 export type ContentScanMessage = {
@@ -142,6 +148,7 @@ export type RuntimeMessage =
   | CancelDownloadMessage
   | PauseDownloadMessage
   | ResumeDownloadMessage
+  | ResumeAllDownloadsMessage
   | ScanActiveTabMessage
   | AddCandidatesMessage
   | ContentScanMessage

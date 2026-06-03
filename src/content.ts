@@ -4,6 +4,7 @@ type CandidatePayload = {
   url: string;
   type: CandidateType;
   source: "page";
+  isCurrentPage?: boolean;
   title?: string;
   pageUrl: string;
 };
@@ -40,7 +41,7 @@ observer.observe(document.documentElement, {
 function scanPage(): CandidatePayload[] {
   const candidates = new Map<string, CandidatePayload>();
 
-  addUrl(candidates, window.location.href, document.title || "Current page");
+  addUrl(candidates, window.location.href, "Current page", true);
 
   for (const media of Array.from(document.querySelectorAll<HTMLVideoElement | HTMLAudioElement>("video, audio"))) {
     addUrl(candidates, media.currentSrc || media.src, media.title || media.getAttribute("aria-label") || document.title);
@@ -61,7 +62,12 @@ function scanPage(): CandidatePayload[] {
   return [...candidates.values()];
 }
 
-function addUrl(candidates: Map<string, CandidatePayload>, rawUrl: string | undefined, title?: string): void {
+function addUrl(
+  candidates: Map<string, CandidatePayload>,
+  rawUrl: string | undefined,
+  title?: string,
+  isCurrentPage = false
+): void {
   if (!rawUrl) {
     return;
   }
@@ -82,6 +88,7 @@ function addUrl(candidates: Map<string, CandidatePayload>, rawUrl: string | unde
     url,
     type,
     source: "page",
+    isCurrentPage,
     title,
     pageUrl: window.location.href
   });

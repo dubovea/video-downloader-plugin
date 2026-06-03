@@ -19,10 +19,10 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       input: {
-        popup: resolve(__dirname, "popup.html"),
-        offscreen: resolve(__dirname, "offscreen.html"),
-        content: resolve(__dirname, "src/content.ts"),
-        background: resolve(__dirname, "src/background.ts")
+        popup: "popup.html",
+        offscreen: "offscreen.html",
+        content: "src/content.ts",
+        background: "src/background.ts"
       },
       output: {
         entryFileNames: "[name].js",
